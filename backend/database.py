@@ -1,0 +1,91 @@
+import mysql.connector
+import numpy as np
+import pickle
+
+DB_CONFIG = {
+    'host': 'localhost',
+    'user': 'root',
+    'password': 'giakhoi123',
+    'database': 'face_attendance_db'
+}
+
+def get_db_connection():
+    try:
+        conn = mysql.connector.connect(**DB_CONFIG)
+        return conn
+    except mysql.connector.Error as err:
+        print(f"Error connecting to DB: {err}")
+        return None
+    
+def save_user(name, face_encoding):
+    # Save a user's name and their 128-d face encoding to the database
+    conn= get_db_connection()
+    if conn is None: return False
+
+    cursor = conn.cursor()
+
+    # 1. Convert the numpy array (128 numbers) into binary data
+    encoding_blob = pickle.dumps(face_encoding)
+
+    sql = "INSERT INTO users (name, face_encoding) VALUES (%s, %s)"
+    val = (name, encoding_blob)
+
+    try:
+        cursor.execute(sql, val)
+        conn.commit()
+        print(f"User '{name}' saved successfully")
+        return True
+    except Exception as e:
+        print(f"Error saving user: {e}")
+        return False
+    finally:
+        cursor.close()
+        conn.close()
+
+def get_all_users():
+    #Retrieves all users and converts their binary encodings back to numpy arrays.
+    conn = get_db_connection()
+    if conn is None: return []
+
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, name, face_encoding FROM users")
+    rows = cursor.fetchall()
+
+    users = []
+    for row in rows:
+        user_id = row[0]
+        name = row[1]
+
+        encoding = pickle.loads(row[2])
+
+        users.append({
+            "id": user_id,
+            "name": name,
+            "encoding": encoding
+        })
+    cursor.close()
+    conn.close()
+    return users
+
+
+def mark_attendance_in_db(user_id):
+    # Inserts a record into the attendance_logs table
+    conn = get_db_connection()
+    if conn is None: return False
+
+    cursor = conn.cursor()
+
+    sql = "INSERT INTO attendance_logs (user_id) VALUES (%s)"
+    val = (user_id,)
+
+    try: 
+        cursor.execute(sql, val)
+        conn.commit()
+        print(f"Attendance logged for User ID: {user_id}")
+        return True
+    except Exception as e:
+        print(f"Error logging attendance: {e}")
+        return False
+    finally:
+        cursor.close()
+        conn.close()
