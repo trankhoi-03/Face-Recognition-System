@@ -1,0 +1,37 @@
+# 1. BIẾN MÔI TRƯỜNG 
+.env
+.env.*
+**/.env
+*.env
+
+# 2. PYTHON VIRTUAL ENVIRONMENT & BYTECODE
+venv/
+env/
+.venv/
+**/venv/
+**/env/
+
+__pycache__/
+**/*/__pycache__/
+*.py[cod]
+*$py.class
+
+# 3. FILE CÀI ĐẶT NẶNG & FILE NHỊ PHÂN
+*.whl
+*.tar.gz
+*.zip
+
+# 4. CẤU HÌNH IDE & HỆ ĐIỀU HÀNH
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 5. DỮ LIỆU TEST / DEBUG HÌNH ẢNH
+debug_frontend_image.jpg
+test_images/
+
+# 6. FRONTEND 
+frontend/node_modules/
+frontend/dist/
+frontend/build/

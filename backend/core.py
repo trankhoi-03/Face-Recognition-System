@@ -1,5 +1,5 @@
 import face_recognition
-import cv2  # We will use OpenCV to load images safely
+import cv2 
 import numpy as np
 
 def get_face_encoding(image_path):
@@ -7,7 +7,7 @@ def get_face_encoding(image_path):
     Loads an image, converts it to standard RGB, and returns the face encoding.
     """
     try:
-        # 1. Load image using OpenCV (Handles bad formats better than default loader)
+        # 1. Load image using OpenCV 
         img = cv2.imread(image_path)
         
         if img is None:
@@ -15,7 +15,6 @@ def get_face_encoding(image_path):
             return None
 
         # 2. Convert from BGR (OpenCV standard) to RGB (face_recognition standard)
-        # This step also drops any Alpha (transparency) channels, fixing your error.
         rgb_img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         
         # 3. Find face encodings
@@ -32,11 +31,11 @@ def get_face_encoding(image_path):
         return None
 
 def check_match(known_encoding, unknown_encoding, tolerance=0.5):
-    """
-    Compares a known encoding (from DB) with an unknown encoding (from Webcam).
-    """
     if known_encoding is None or unknown_encoding is None:
         return False
+    
+    distances = face_recognition.face_distance([known_encoding], unknown_encoding)
+    print(f">>> Sai số khuôn mặt (Distance): {distances[0]}")
         
     matches = face_recognition.compare_faces([known_encoding], unknown_encoding, tolerance=tolerance)
     return matches[0]
