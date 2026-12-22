@@ -7,7 +7,6 @@ import time
 import faiss
 
 from database import save_user, get_all_users, mark_attendance_in_db
-from core import check_match
 
 
 USERS_CACHE = []
@@ -143,12 +142,13 @@ def attendance():
         current_time = time.time()
         
         if user_id not in LAST_ATTENDANCE or (current_time - LAST_ATTENDANCE[user_id] > COOLDOWN_TIME):
-            mark_attendance_in_db(user_id)
+            if not mark_attendance_in_db(user_id):
+                return jsonify({"status": "error", "message": "Could not save attendance"}), 500
             LAST_ATTENDANCE[user_id] = current_time
             print(f">>> Đã ghi DB thành công cho User ID: {user_id}")
         else:
             print(f">>> Bỏ qua ghi DB. User {user_id} đang trong thời gian cooldown.")
-            
+
         return jsonify({
             "status": "success",
             "user": detected_user['name'],
