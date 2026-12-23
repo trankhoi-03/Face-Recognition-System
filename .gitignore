@@ -33,6 +33,12 @@ Thumbs.db
 debug_frontend_image.jpg
 test_images/
 
+# 5b. DATASET / MODEL / KẾT QUẢ ĐÁNH GIÁ (KHÔNG COMMIT)
+datasets/
+backend/models/
+backend/results/
+backend/.venv_fresh/
+
 # 6. FRONTEND 
 frontend/node_modules/
 frontend/dist/
