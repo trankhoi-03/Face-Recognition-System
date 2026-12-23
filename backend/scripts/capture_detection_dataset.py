@@ -1,17 +1,19 @@
 """Capture labelled webcam frames for face-detector evaluation.
 
-Frames are saved in the same pixel format the frontend sends to the API:
-react-webcam draws the video onto a 480px-wide canvas and exports JPEG at
-quality 0.92 (screenshotFormat="image/jpeg", default screenshotQuality).
+Frames are saved at the camera's native resolution (640x480 on this setup) as
+lossless PNG, so the benchmark can derive the exact 480px-wide JPEG (q=92)
+that the frontend sends (react-webcam draws the video onto a 480px-wide
+canvas and exports JPEG at quality 0.92).
 
 Usage (one condition at a time, 10 frames each):
     python scripts/capture_detection_dataset.py --condition frontal --count 10
     python scripts/capture_detection_dataset.py --condition left --count 10
     ...
+    python scripts/capture_detection_dataset.py --condition empty --count 10
 
 Keys in the preview window:
     SPACE  save the current frame
-    a      start auto-capture (saves one frame every --interval seconds)
+    a      start auto-capture (at least 1s between saved frames)
     q/ESC  quit
 """
 
@@ -23,8 +25,7 @@ import time
 import cv2
 
 OUTPUT_ROOT = os.path.join("datasets", "detection_eval")
-CAPTURE_WIDTH = 480          # matches the frontend canvas width
-JPEG_QUALITY = 92            # matches react-webcam default screenshotQuality
+MIN_AUTO_INTERVAL = 1.0      # seconds; gives time to vary pose
 
 CONDITIONS = [
     "frontal",
@@ -34,6 +35,7 @@ CONDITIONS = [
     "down",
     "backlit",
     "glasses",
+    "empty",
 ]
 
 INSTRUCTIONS = {
@@ -44,17 +46,8 @@ INSTRUCTIONS = {
     "down": "Tilt your head down.",
     "backlit": "Put a bright light/window behind you.",
     "glasses": "Wear glasses.",
+    "empty": "No person in front of the camera (empty background).",
 }
-
-
-def frame_to_frontend_format(frame_bgr):
-    """Resize like react-webcam's canvas: width=480, height keeps camera aspect."""
-    src_h, src_w = frame_bgr.shape[:2]
-    aspect = src_w / src_h
-    out_w = CAPTURE_WIDTH
-    out_h = int(round(out_w / aspect))
-    resized = cv2.resize(frame_bgr, (out_w, out_h), interpolation=cv2.INTER_AREA)
-    return resized
 
 
 def main():
@@ -64,9 +57,11 @@ def main():
                         help="frames to capture for this condition (default 10)")
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--out", default=OUTPUT_ROOT)
-    parser.add_argument("--interval", type=float, default=0.6,
-                        help="seconds between auto-captured frames (default 0.6)")
+    parser.add_argument("--interval", type=float, default=1.2,
+                        help="seconds between auto-captured frames "
+                             f"(minimum {MIN_AUTO_INTERVAL}s, default 1.2)")
     args = parser.parse_args()
+    args.interval = max(args.interval, MIN_AUTO_INTERVAL)
 
     condition_dir = os.path.join(args.out, args.condition)
     os.makedirs(condition_dir, exist_ok=True)
@@ -88,7 +83,7 @@ def main():
             print("ERROR: failed to read frame")
             break
 
-        frame = frame_to_frontend_format(frame)
+        frame = frame  # save the native camera resolution, no resizing
         preview = frame.copy()
         cv2.putText(preview, f"{args.condition} {saved}/{args.count}",
                     (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
@@ -115,11 +110,10 @@ def main():
             next_auto = time.time() + args.interval
 
         if save_now:
-            path = os.path.join(condition_dir, f"{args.condition}_{saved:03d}.jpg")
-            ok_enc, buf = cv2.imencode(".jpg", frame,
-                                       [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+            path = os.path.join(condition_dir, f"{args.condition}_{saved:03d}.png")
+            ok_enc, buf = cv2.imencode(".png", frame)
             if not ok_enc:
-                print("ERROR: JPEG encode failed")
+                print("ERROR: PNG encode failed")
                 continue
             with open(path, "wb") as f:
                 f.write(buf.tobytes())

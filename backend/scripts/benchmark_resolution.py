@@ -1,11 +1,9 @@
 """Measure HOG detection rate and time as the frame width changes.
 
-The frontend sends 480px-wide JPEGs. This script re-runs HOG (upsample=1 and
-2) on the captured frames resized to several widths, so you can see whether
-detection failure is driven by frame size.
-
-It also records, for frames where HOG found a face at the largest width, the
-detected box height (a rough measure of face size) at each width.
+Captured frames are native 640px-wide PNGs. This script re-runs HOG
+(upsample=1 and 2) on the captured frames resized to several widths up to the
+native 640 (480 = frontend width, 640 = native), to see whether frame size
+drives detection failures.
 
 Usage:
     python scripts/benchmark_resolution.py
@@ -22,8 +20,10 @@ import cv2
 
 DATA_ROOT = os.path.join("datasets", "detection_eval")
 RESULTS_DIR = "results"
-WIDTHS = [480, 640, 800, 1024]
-CONDITIONS = ["frontal", "left", "right", "up", "down", "backlit", "glasses"]
+WIDTHS = [480, 640]
+CONDITIONS = ["frontal", "left", "right", "up", "down", "backlit",
+              "glasses", "empty"]
+EMPTY_CONDITION = "empty"
 
 
 def main():
@@ -48,6 +48,7 @@ def main():
                 hits = 0
                 times = []
                 boxes = []
+                is_empty = cond == EMPTY_CONDITION
                 for n in names:
                     img = cv2.imread(os.path.join(folder, n))
                     if img is None:
@@ -55,6 +56,11 @@ def main():
                     h = int(round(img.shape[0] * width / img.shape[1]))
                     resized = cv2.resize(img, (width, h),
                                          interpolation=cv2.INTER_AREA)
+                    ok, buf = cv2.imencode(".jpg", resized,
+                                           [cv2.IMWRITE_JPEG_QUALITY, 92])
+                    if not ok:
+                        continue
+                    resized = cv2.imdecode(buf, cv2.IMREAD_COLOR)
                     t0 = time.perf_counter()
                     locs = detect(resized, upsample)
                     times.append((time.perf_counter() - t0) * 1000.0)
@@ -63,13 +69,15 @@ def main():
                         top, right, bottom, left = locs[0]
                         boxes.append(bottom - top)
 
-                rate = hits / len(times)
+                rate = hits / len(times) if times else 0.0
+                false_rate = rate if is_empty else 0.0
                 p50 = statistics.median(times) if times else 0.0
                 p95 = (sorted(times)[int(round(0.95 * (len(times) - 1)))]
                        if times else 0.0)
                 median_box = statistics.median(boxes) if boxes else 0
+                label = ("false_detect_rate=" if is_empty else "rate=")
                 print(f"w={width:4d} u={upsample} {cond:8s} "
-                      f"rate={rate:.2f} ({hits}/{len(times)}) "
+                      f"{label}{rate:.2f} ({hits}/{len(times)}) "
                       f"p50={p50:.0f}ms p95={p95:.0f}ms "
                       f"median_face_px={median_box}")
                 rows.append({
@@ -79,6 +87,7 @@ def main():
                     "frames": len(times),
                     "hits": hits,
                     "detection_rate": f"{rate:.4f}",
+                    "false_detection_rate": f"{false_rate:.4f}",
                     "p50_ms": f"{p50:.2f}",
                     "p95_ms": f"{p95:.2f}",
                     "median_face_px": median_box,
