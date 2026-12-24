@@ -67,6 +67,19 @@ Database:
 1. Create a database and apply `backend/schema.sql` (see the file for the exact table definitions).
 2. Copy `backend/.env.example` to `backend/.env` and fill in `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`.
 
+Face detector model (YuNet):
+The backend detects faces with OpenCV YuNet (`cv2.FaceDetectorYN`), which needs
+an ONNX model file that is not committed to git. From `backend/`:
+
+```powershell
+.\venv\Scripts\python.exe scripts\download_yunet.py
+```
+
+This downloads `face_detection_yunet_2023mar.onnx` (Apache-2.0, from OpenCV Zoo)
+to `backend/models/face_detection_yunet_2023mar.onnx`. Without this file,
+`/register` and `/mark_attendance` return an error saying the face detector
+model is not available.
+
 Run the backend:
 
 ```powershell
@@ -97,8 +110,8 @@ Multipart form data:
 
 Responses:
 - `200 {"message": "User <name> registered successfully!"}`
-- `400 {"error": "Missing image or name" | "Invalid image format" | "No face detected! Please upload a clear photo."}`
-- `500 {"error": "Database error"}`
+- `400 {"error": "Missing image or name" | "Invalid image format" | "No face detected! Please upload a clear photo." | "Multiple faces detected! Please make sure only one person is in the frame."}`
+- `500 {"error": "Database error" | "Face detector model not available"}`
 
 ### `POST /mark_attendance`
 
@@ -110,12 +123,15 @@ Responses:
 - `200 {"status": "no_face", "message": "No face detected"}`
 - `200 {"status": "unknown", "message": "Face not recognized"}`
 - `400 {"error": "No image uploaded" | "Could not process image"}`
-- `500 {"status": "error", "message": "Could not save attendance"}`
+- `500 {"status": "error", "message": "Could not save attendance" | "Face detector model not available"}`
 
 Notes:
 - Attendance is logged at most once per user per cooldown window (60 seconds).
 - A successful recognition response is returned even when the user is still in
   cooldown (the insert is skipped, not reported as an error).
+- Face detection uses OpenCV YuNet in `core.detect_faces`, shared by both
+  endpoints. Registration requires exactly one face; attendance uses the
+  largest detected face if several people are in frame.
 
 ## Manual test scripts
 
@@ -132,8 +148,6 @@ run them against a development database.
 - CORS is open to all origins.
 - Flask debug mode is enabled in `app.py`.
 - Face encodings are stored as pickled NumPy arrays.
-- Only the first detected face is used; registration does not reject images
-  with zero or multiple faces beyond the zero-face check.
 - The FAISS index and user cache live in process memory and are rebuilt from
   the database on demand.
 - Recognition threshold and cooldown are hard-coded constants.
