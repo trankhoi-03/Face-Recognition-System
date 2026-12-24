@@ -104,7 +104,7 @@ def check_match(known_encoding, unknown_encoding, tolerance=0.5):
         return False
 
     distances = face_recognition.face_distance([known_encoding], unknown_encoding)
-    print(f">>> Sai số khuôn mặt (Distance): {distances[0]}")
+    print(f">>> Face distance: {distances[0]}")
 
     matches = face_recognition.compare_faces([known_encoding], unknown_encoding, tolerance=tolerance)
     return matches[0]

@@ -33,7 +33,7 @@ def build_faiss_index(users_from_db):
     user_id_map = [user['id'] for user in users_from_db]
     
     faiss_index.add(encodings_matrix)
-    print(f">>> Đã nạp {faiss_index.ntotal} vectors vào FAISS.")
+    print(f">>> Loaded {faiss_index.ntotal} vectors into FAISS.")
 
 
 def read_image_from_request(file_storage):
@@ -165,9 +165,9 @@ def attendance():
             if not mark_attendance_in_db(user_id):
                 return jsonify({"status": "error", "message": "Could not save attendance"}), 500
             LAST_ATTENDANCE[user_id] = current_time
-            print(f">>> Đã ghi DB thành công cho User ID: {user_id}")
+            print(f">>> Saved attendance to DB for User ID: {user_id}")
         else:
-            print(f">>> Bỏ qua ghi DB. User {user_id} đang trong thời gian cooldown.")
+            print(f">>> Skipped DB write. User {user_id} is in cooldown.")
 
         return jsonify({
             "status": "success",
