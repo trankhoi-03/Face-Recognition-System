@@ -2,11 +2,11 @@ from flask import Flask, request, jsonify
 from flask_cors import CORS
 import cv2
 import numpy as np
-import face_recognition
 import time
 import faiss
 
 from database import save_user, get_all_users, mark_attendance_in_db
+from core import detect_faces, box_area, encode_faces
 
 
 USERS_CACHE = []
@@ -44,13 +44,10 @@ def read_image_from_request(file_storage):
         # 2. Convert bytes to numpy array (uint8)
         nparr = np.frombuffer(in_memory_file, np.uint8)
         
-        # 3. Decode into an image using OpenCV
+        # 3. Decode into an image using OpenCV (BGR, as YuNet expects)
         img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        
-        # 4. Convert BGR to RGB (Required for face_recognition)
-        rgb_img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        
-        return rgb_img
+
+        return img
     except Exception as e:
         print(f"Error decoding image: {e}")
         return None
@@ -67,18 +64,30 @@ def register():
     print(f"--- Registration Request for: {name} ---")
 
     # 2. Process Image
-    img = read_image_from_request(file)
-    if img is None:
+    img_bgr = read_image_from_request(file)
+    if img_bgr is None:
         return jsonify({"error": "Invalid image format"}), 400
-    
-    # 3. Generate Encoding
-    locations = face_recognition.face_locations(img, number_of_times_to_upsample=2)
-    encodings = face_recognition.face_encodings(img, known_face_locations=locations)
-    
+
+    # 3. Detect faces with YuNet (shared with /mark_attendance)
+    try:
+        locations = detect_faces(img_bgr)
+    except FileNotFoundError as e:
+        print(f"Detector error: {e}")
+        return jsonify({"error": "Face detector model not available"}), 500
+
+    if len(locations) == 0:
+        return jsonify({"error": "No face detected! Please upload a clear photo."}), 400
+    if len(locations) > 1:
+        return jsonify({"error": "Multiple faces detected! Please make sure only one person is in the frame."}), 400
+
+    # 4. Generate Encoding
+    img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    encodings = encode_faces(img_rgb, locations)
+
     if len(encodings) == 0:
         return jsonify({"error": "No face detected! Please upload a clear photo."}), 400
-    
-    # 4. Save to Database
+
+    # 5. Save to Database
     encoding = encodings[0]
     success = save_user(name, encoding)
 
@@ -98,13 +107,24 @@ def attendance():
     file = request.files['image']
     
     # 1. Process Input Image (Webcam Snapshot)
-    unknown_img = read_image_from_request(file)
-    if unknown_img is None:
+    unknown_img_bgr = read_image_from_request(file)
+    if unknown_img_bgr is None:
         return jsonify({"error": "Could not process image"}), 400
 
-    # 2. Find face in snapshot
-    locations = face_recognition.face_locations(unknown_img, number_of_times_to_upsample=2)
-    unknown_encodings = face_recognition.face_encodings(unknown_img, known_face_locations=locations)
+    # 2. Find face in snapshot with YuNet (shared with /register)
+    try:
+        locations = detect_faces(unknown_img_bgr)
+    except FileNotFoundError as e:
+        print(f"Detector error: {e}")
+        return jsonify({"status": "error", "message": "Face detector model not available"}), 500
+
+    if len(locations) == 0:
+        return jsonify({"status": "no_face", "message": "No face detected"}), 200
+
+    # Use the largest face when several people are in frame
+    largest_location = max(locations, key=box_area)
+    unknown_img_rgb = cv2.cvtColor(unknown_img_bgr, cv2.COLOR_BGR2RGB)
+    unknown_encodings = encode_faces(unknown_img_rgb, [largest_location])
     if len(unknown_encodings) == 0:
         return jsonify({"status": "no_face", "message": "No face detected"}), 200
 
