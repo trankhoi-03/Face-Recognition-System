@@ -132,6 +132,15 @@ Notes:
 - Face detection uses OpenCV YuNet in `core.detect_faces`, shared by both
   endpoints. Registration requires exactly one face; attendance uses the
   largest detected face if several people are in frame.
+- Every `/mark_attendance` call logs one line to the server console:
+  `>>> Attendance: faces=<n> box=<w>x<h> ratio=<box area / frame area> distance=<squared L2 or n/a> threshold=0.36 matched_user_id=<id or None> result=<success|unknown|no_users|no_face|no_encoding>`.
+  `faces` is the number of YuNet detections in the frame; `box` is the chosen
+  (largest) box in the received image.
+- Debug frames (off by default): set `ATTENDANCE_DEBUG_SAVE=1` in `backend/.env`
+  and restart the backend. Each attendance frame is saved as JPEG into
+  `backend/results/attendance_debug/` (gitignored) with all detected boxes
+  drawn (chosen box green, others orange) and a text line with the log values.
+  Leave the flag unset in normal use; the folder then stays empty.
 
 ## Manual test scripts
 
