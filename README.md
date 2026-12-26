@@ -151,6 +151,143 @@ Warning: `test_db.py` inserts a user into the real `users` table, and
 `test_api.py` registers a user and marks attendance in the real database. Only
 run them against a development database.
 
+## Evaluation
+
+Every number below comes from a script in `backend/scripts/` and is stored in
+`backend/results/` (gitignored). Run commands from `backend/`. The datasets
+(`backend/datasets/`) are local captures and are gitignored too. LFW is a
+research-only dataset.
+
+### Face detection: HOG vs YuNet
+
+- Script: `python scripts/benchmark_detectors.py`
+- Data: `datasets/detection_eval` (session 1), 7 conditions x 10 frames with a
+  person + 10 empty frames = 80 frames, converted to frontend format
+  (480px JPEG q92). No threshold (detection only).
+
+| Detector | Frames with a face detected (of 70) | False detections (of 10 empty) | p50 ms per frame (range over conditions) |
+|---|---|---|---|
+| HOG, upsample=1 | 11 (15.7%) | 0 | 73.01–140.96 |
+| HOG, upsample=2 (old app) | 12 (17.1%) | 0 | 483.54–529.53 |
+| YuNet (current app) | 67 (95.7%) | 0 | 11.44–14.78 |
+
+YuNet per condition: frontal, left, right, up, glasses 10/10; backlit 9/10;
+down 8/10. dlib CNN (`results/detection_benchmark_cnn.csv`) was run on 3
+frames per condition only: 19/21 detected, p50 16–24 s per frame, not usable
+for a webcam kiosk.
+
+### Embedding pipelines on LFW verification pairs
+
+- Script: `python scripts/compare_embedding_pipelines.py` (data:
+  `scripts/download_lfw_pairs.py`; SFace model: `scripts/download_sface.py`,
+  Apache-2.0)
+- Data: canonical LFW pairs, 6000 pairs = 3000 validation (folds 1–5) + 3000
+  test (folds 6–10); each half is 1500 same + 1500 different, identity-disjoint.
+  Threshold is chosen on validation for FAR <= 1% (different pairs where both
+  faces were detected), then reported on the untouched test half. Pairs where
+  either image has no detected face count as rejected.
+
+| Pipeline | Distance | Threshold | Val FAR / FRR | Test FAR / FRR | Test same / diff pairs with no face |
+|---|---|---|---|---|---|
+| dlib + HOG box | squared L2 | 0.3942 | 0.93% / 2.67% | 1.00% (15/1500) / 2.20% (33/1500) | 9 / 11 (of 1500 each) |
+| dlib + YuNet box (current app) | squared L2 | 0.3947 | 1.00% / 1.53% | 1.20% (18/1500) / 2.07% (31/1500) | 0 / 0 |
+| SFace + YuNet | 1 − cosine | 0.7096 | 1.00% / 1.47% | 1.20% (18/1500) / 1.80% (27/1500) | 0 / 0 |
+
+At the app's reference thresholds (CSV columns `reference_*`; 0.36 squared L2
+for dlib, 0.637 for SFace) the test half gives:
+
+| Pipeline | Reference threshold | Test FAR | Test FRR |
+|---|---|---|---|
+| dlib + HOG box | 0.36 | 0.47% (7/1489) | 2.67% (40/1500) |
+| dlib + YuNet box | 0.36 | 0.53% (8/1500) | 2.87% (43/1500) |
+| SFace + YuNet | 0.637 | 0.13% (2/1500) | 2.47% (37/1500) |
+
+Timing, single process after warmup (`results/lfw_pairs_timing.csv`): first 50
+unique LFW images and the 64 session 1 frames, median total per face —
+dlib+HOG 438.8 ms / 294.8 ms (only 10/64 session frames detected), dlib+YuNet
+310.2 ms / 321.7 ms, SFace+YuNet 17.7 ms / 18.1 ms. Bulk extraction with 2
+workers (`results/lfw_pairs_extraction_time.csv`): dlib+YuNet 0.185 s/image,
+SFace+YuNet 0.016 s/image.
+
+### Session results (current registration, user id 2)
+
+- Script: `python scripts/compare_enrollment_strategies.py --user-id 2 --threshold 0.36`
+- Pipeline: YuNet + dlib (current app), threshold 0.36 squared L2, frontend
+  format (480px JPEG q92).
+- Enrollment: 6 frames from session 1 (`datasets/detection_eval`), excluded
+  from every test set.
+- Test sets: session 1 excluding enrollment, 64 frames (61 detected); session
+  2 (`datasets/session2`, captured in a separate session), 70 frames (70
+  detected).
+
+| Strategy | Session 1 matched / detected | Session 2 matched / detected |
+|---|---|---|
+| stored_db (encoding in DB) | 34/61 (55.7%) | 43/70 (61.4%) |
+| one_frontal | 38/61 (62.3%) | 46/70 (65.7%) |
+| five_poses_min | 61/61 (100%) | 64/70 (91.4%) |
+
+Session 2 per condition for stored_db: frontal 10/10, left 8/10, right 3/10,
+up 5/10, down 5/10, backlit 5/10, glasses 7/10.
+
+Impostor check (same script): 600 LFW images, one per identity, different
+people from the enrolled user, compared against the stored encoding and the
+two enrollment strategies. Accepted at 0.36: stored_db 18/600 (3.0%),
+one_frontal 18/600 (3.0%), five_poses_min 58/600 (9.7%).
+
+The LFW-pairs script also reports session 1 frames at its LFW-tuned thresholds
+(`results/lfw_pairs_session_preliminary.csv`, 64 frames): dlib+YuNet
+stored_db FRR 51.56%, one_frontal 35.94%, five_poses_min 4.69% (threshold
+0.3947); SFace one_frontal 42.19%, five_poses_min 15.62% (threshold 0.7096).
+The `dlib_yunet / stored_db` row there was computed against the previous
+registration (user id 1), which has since been replaced. The older
+`results/threshold_sweep*.csv` and `results/encoding_box_comparison.csv` also
+came from that replaced registration and have not been rerun.
+
+### Why YuNet + dlib at threshold 0.36 was kept
+
+- Detection: YuNet finds a face in 95.7% of webcam frames vs 17.1% for HOG
+  upsample=2, and is ~40x faster per frame (12.85 ms vs 521.04 ms median).
+  With HOG most frames return `no_face` before matching is even attempted.
+- Threshold 0.36: on LFW test pairs dlib+YuNet gives FAR 0.53% (8/1500) and
+  FRR 2.87% (43/1500). That 0.53% is an average over the LFW pairs population,
+  not a guarantee for a particular enrolled person: against the author's own
+  enrolled encoding, 18/600 (3.0%) LFW identities were falsely accepted at
+  0.36 (see below). Raising the threshold to 0.3947 (the 1%-FAR point on
+  validation) more than doubles test FAR to 1.20% (18/1500). The session data
+  (56–61% match rate for the stored encoding) suggests more recall could help,
+  but the threshold is kept conservative to limit false accepts.
+- SFace: faster (~18 ms vs ~310 ms per face) and similar on LFW (test FAR
+  1.20% / FRR 1.80% at its own threshold), but its 128-d embeddings are not
+  compatible with the stored dlib encodings, so switching means re-registering
+  every user. Deferred; dlib is kept for now.
+- Enrollment: five_poses_min raises session match rate to 100% / 91.4% but
+  accepts 58/600 (9.7%) LFW impostors at 0.36, so the single stored encoding
+  is kept.
+
+### False-accept risk grows with enrolled users
+
+FAR is not one fixed number: the 0.53% (8/1500) from LFW test pairs is an
+average over many identities, while the per-person impostor check against the
+author's stored encoding accepted 18/600 (3.0%) LFW identities at the same
+0.36 threshold. Both are measured on LFW images, not webcam frames.
+
+The app compares a frame against every enrolled user, so a per-comparison FAR
+`p` gives roughly `1 - (1 - p)^N` chance that one impostor frame matches
+someone when N users are enrolled. The table below is a **rough extrapolation**:
+it assumes every user has the same per-comparison rate and that comparisons
+are independent, neither of which is verified with only one enrolled user.
+
+| Per-comparison rate (source) | N = 10 | N = 100 |
+|---|---|---|
+| 0.53% — LFW test pairs at 0.36 (8/1500, population average) | ~5.2% | ~41.2% |
+| 3.0% — LFW impostors vs the stored encoding at 0.36 (18/600, one person) | ~26.3% | ~95.2% |
+| 9.7% — LFW impostors vs five_poses_min at 0.36 (58/600, one person) | ~63.8% | ~99.996% |
+
+The per-person numbers are not the system's risk; they multiply with the
+number of enrolled users. The 3.0% row is the closest measured estimate for
+this account, but it comes from a single enrolled person and a single
+enrollment.
+
 ## Limitations
 
 - The `/register` endpoint is currently unauthenticated.
@@ -160,7 +297,29 @@ run them against a development database.
 - The FAISS index and user cache live in process memory and are rebuilt from
   the database on demand.
 - Recognition threshold and cooldown are hard-coded constants.
-- No anti-spoofing: printed photos or phone screens can be presented to the camera.
+- No anti-spoofing: printed photos or phone screens can be presented to the
+  camera. The evaluation above does not test spoofing at all.
+- Session results come from a single person (the author), one webcam, and one
+  room: session 1 (70 frames, 64 after excluding enrollment) and session 2
+  (70 frames, captured in a separate session). There is no demographic, camera,
+  or lighting diversity, and each condition has only 8–10 frames.
+- Session FRR is preliminary; a threshold change of a few points is within
+  sample noise at these sizes.
+- The LFW evaluation uses 6000 pairs (3000 test) of celebrity faces and
+  research-only data; it does not represent webcam kiosk conditions. The
+  impostor check uses 600 LFW images (one per identity) against a single
+  enrolled user, not a full open-set test.
+- `results/threshold_sweep*.csv` and `results/encoding_box_comparison.csv`
+  were produced against the previous registration (user id 1), which has
+  since been replaced; they have not been rerun. The `dlib_yunet / stored_db`
+  row in `results/lfw_pairs_session_preliminary.csv` also used the old stored
+  encoding.
+- FAR depends on the enrolled person: the LFW pairs FAR at 0.36 is 0.53%
+  (8/1500) averaged over pairs, but the author's stored encoding accepted
+  18/600 (3.0%) LFW impostor identities. The multi-user risk table is a rough
+  extrapolation from one enrolled user, not a measured system FAR.
+- Timings are single-machine CPU measurements and vary with machine load; the
+  timing run covers 50 LFW images and 64 session 1 frames, not the full sets.
 
 ## Demo screenshots
 
