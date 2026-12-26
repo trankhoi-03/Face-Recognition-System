@@ -31,7 +31,7 @@ Results:
 
 Usage:
     python scripts/compare_enrollment_strategies.py
-    python scripts/compare_enrollment_strategies.py --user-id 1
+    python scripts/compare_enrollment_strategies.py --user-id <id>
 """
 
 import argparse

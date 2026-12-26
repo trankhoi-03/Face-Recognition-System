@@ -29,7 +29,7 @@ Results:
 
 Usage:
     python scripts/sweep_thresholds.py
-    python scripts/sweep_thresholds.py --user-id 1
+    python scripts/sweep_thresholds.py --user-id <id>
 """
 
 import argparse
