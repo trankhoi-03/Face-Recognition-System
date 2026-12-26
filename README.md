@@ -1,8 +1,28 @@
 # Face Recognition Attendance System
 
-A webcam-based attendance kiosk: a Flask backend detects and recognizes faces
-(face_recognition/dlib + FAISS + MySQL), and a React + Vite frontend captures
-webcam frames and shows registration and attendance status.
+A webcam-based attendance kiosk: a Flask backend detects faces with OpenCV
+YuNet and computes 128-d face encodings with dlib (face_recognition), then
+matches them with FAISS against users stored in MySQL. A React + Vite frontend
+captures webcam frames and shows registration and attendance status.
+
+## Highlights
+
+- Face detection: on webcam frames of one person (session 1, 70 frames with a
+  person + 10 empty frames, `datasets/detection_eval`), YuNet detects a face
+  in 67/70 frames (95.7%) vs 12/70 (17.1%) for the old HOG upsample=2
+  detector, at 12.85 ms vs 521.04 ms median per frame.
+- Verification: dlib + YuNet at threshold 0.36 gives FAR 0.53% (8/1500) and
+  FRR 2.87% (43/1500) on the LFW test half (3000 pairs: 1500 same + 1500
+  different); against the author's own enrolled face, 18/600 (3.0%) LFW
+  identities were falsely accepted at 0.36.
+- Session recognition: the stored encoding matches 43/70 (61.4%) webcam frames
+  of the single enrolled person in session 2 at threshold 0.36
+  (`datasets/session2`, 70 frames).
+- Anti-spoofing is not implemented: a printed photo or phone screen can be
+  presented to the camera.
+
+See [Evaluation](#evaluation) for datasets, sample sizes, thresholds and the
+scripts to rerun.
 
 ## Architecture
 
@@ -17,16 +37,16 @@ webcam frames and shows registration and attendance status.
                                       |                                      |                   |
                                       v                                      v                   v
                              +----------------+                   +------------------+   +--------------+
-                             | core / dlib    |                   | FAISS IndexFlatL2|   | MySQL        |
-                             | face detect &  |                   | in-memory index  |   | users        |
-                             | 128-d encoding |                   | of user encodings|   | attendance_  |
+                             | core           |                   | FAISS IndexFlatL2|   | MySQL        |
+                             | YuNet detect   |                   | in-memory index  |   | users        |
+                             | dlib encoding  |                   | of user encodings|   | attendance_  |
                              +----------------+                   +------------------+   | logs         |
                                                                                        +--------------+
 ```
 
 Flow:
-- `POST /register`: decode image -> detect face -> compute 128-d encoding -> insert into `users` -> reload user cache and rebuild the FAISS index.
-- `POST /mark_attendance`: decode image -> detect face -> encode -> nearest neighbour in FAISS -> if squared L2 distance <= threshold, log attendance (with a per-user cooldown).
+- `POST /register`: decode image -> detect face (YuNet) -> compute 128-d encoding (dlib) -> insert into `users` -> reload user cache and rebuild the FAISS index.
+- `POST /mark_attendance`: decode image -> detect face (YuNet) -> compute 128-d encoding (dlib) -> nearest neighbour in FAISS -> if squared L2 distance <= threshold, log attendance (with a per-user cooldown).
 
 ## Repository layout
 
@@ -83,7 +103,6 @@ model is not available.
 Run the backend:
 
 ```powershell
-cd backend
 .\venv\Scripts\python.exe app.py
 ```
 
