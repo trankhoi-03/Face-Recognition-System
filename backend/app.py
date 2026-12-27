@@ -28,8 +28,39 @@ DEBUG_SAVE_DIR = os.path.join(
 VECTOR_DIMENSION = 128
 faiss_index = faiss.IndexFlatL2(VECTOR_DIMENSION)
 user_id_map = []
+
+
+def _parse_bool(value):
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_debug_enabled():
+    return _parse_bool(os.getenv("FLASK_DEBUG", ""))
+
+
+def _max_upload_bytes():
+    raw = os.getenv("MAX_UPLOAD_MB", "").strip()
+    try:
+        mb = float(raw) if raw else 5.0
+    except ValueError:
+        mb = 5.0
+    if mb <= 0:
+        mb = 5.0
+    return int(mb * 1024 * 1024)
+
+
+def _cors_origins():
+    return [o.strip() for o in os.getenv("CORS_ORIGIN", "").split(",") if o.strip()]
+
+
 app = Flask(__name__)
-CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = _max_upload_bytes()
+CORS(app, origins=_cors_origins())
+
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return jsonify({"error": "Image too large"}), 413
 
 def build_faiss_index(users_from_db):
     global faiss_index, user_id_map
@@ -294,4 +325,4 @@ def attendance():
         return jsonify({"status": "unknown", "message": "Face not recognized"}), 200
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    app.run(debug=is_debug_enabled(), port=5000)
