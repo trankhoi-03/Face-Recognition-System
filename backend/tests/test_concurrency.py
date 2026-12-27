@@ -89,22 +89,59 @@ def test_attendance_concurrent_requests_log_once(app_module, monkeypatch,
     assert encoding is not None
 
 
-def test_attendance_cooldown_allows_log_after_expiry(app_module, monkeypatch,
-                                                     fake_image_pipeline):
+class FakeClock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+
+def test_attendance_cooldown_boundary_uses_mocked_clock(app_module, monkeypatch,
+                                                       fake_image_pipeline):
     app = app_module
     fake_image_pipeline(app, encoding=np.full(128, 0.1))
     monkeypatch.setattr(app, "get_all_users", lambda: [_user(7, "Khoi", 0.1)])
-    monkeypatch.setattr(app, "COOLDOWN_TIME", 0)
+    monkeypatch.setattr(app, "COOLDOWN_TIME", 60)
+    clock = FakeClock()
+    monkeypatch.setattr(app, "time", clock)
     logged = []
     monkeypatch.setattr(app, "mark_attendance_in_db",
                         lambda uid: logged.append(uid) or True)
 
     client = app.app.test_client()
-    for _ in range(2):
-        r = client.post("/mark_attendance", data=image_upload(),
-                        content_type="multipart/form-data")
-        assert r.status_code == 200
+
+    def post():
+        return client.post("/mark_attendance", data=image_upload(),
+                           content_type="multipart/form-data")
+
+    # First request logs and starts the cooldown at t = 1000.
+    assert post().status_code == 200
+    assert logged == [7]
+
+    # Exactly at the boundary (elapsed == COOLDOWN_TIME) it is still in cooldown.
+    clock.now = 1060.0
+    assert post().status_code == 200
+    assert logged == [7]
+
+    # Just before expiry.
+    clock.now = 1059.999
+    assert post().status_code == 200
+    assert logged == [7]
+
+    # Just after expiry: logs again and restarts the cooldown at t = 1060.001.
+    clock.now = 1060.001
+    assert post().status_code == 200
     assert logged == [7, 7]
+
+    # The cooldown restarted from the second log.
+    clock.now = 1119.999
+    assert post().status_code == 200
+    assert logged == [7, 7]
+
+    clock.now = 1120.002
+    assert post().status_code == 200
+    assert logged == [7, 7, 7]
 
 
 def test_attendance_does_not_update_cooldown_when_db_write_fails(
