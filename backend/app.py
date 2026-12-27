@@ -5,6 +5,7 @@ import numpy as np
 import os
 import time
 import hmac
+import threading
 import faiss
 from dotenv import load_dotenv
 
@@ -15,6 +16,10 @@ load_dotenv()
 
 USERS_CACHE = []
 LAST_ATTENDANCE = {}
+# Guards FAISS index, USERS_CACHE and LAST_ATTENDANCE. Held while a snapshot is
+# built and while the cooldown check + DB write run, so concurrent requests
+# cannot see a half-built index or log the same user twice.
+STATE_LOCK = threading.Lock()
 COOLDOWN_TIME = 60
 MATCH_THRESHOLD = 0.36
 
@@ -63,20 +68,42 @@ def request_too_large(_error):
     return jsonify({"error": "Image too large"}), 413
 
 def build_faiss_index(users_from_db):
-    global faiss_index, user_id_map
-    faiss_index.reset()
-    user_id_map = []
-    
-    if not users_from_db:
-        return
-        
-    encodings = [user['encoding'] for user in users_from_db]
-    encodings_matrix = np.array(encodings).astype('float32')
-    
-    user_id_map = [user['id'] for user in users_from_db]
-    
-    faiss_index.add(encodings_matrix)
+    """Build a fresh FAISS index and swap it in atomically.
+
+    Callers must hold STATE_LOCK. The new index is fully built before the
+    globals are replaced, so readers never see a reset or partial index.
+    """
+    global faiss_index, user_id_map, USERS_CACHE
+    new_index = faiss.IndexFlatL2(VECTOR_DIMENSION)
+    new_user_id_map = []
+    users = list(users_from_db or [])
+    if users:
+        encodings_matrix = np.array(
+            [user['encoding'] for user in users]).astype('float32')
+        new_index.add(encodings_matrix)
+        new_user_id_map = [user['id'] for user in users]
+    faiss_index = new_index
+    user_id_map = new_user_id_map
+    USERS_CACHE = users
     print(f">>> Loaded {faiss_index.ntotal} vectors into FAISS.")
+
+
+def ensure_index_loaded():
+    """Lazy-load users from the DB on the first request (thread-safe)."""
+    with STATE_LOCK:
+        if faiss_index.ntotal == 0:
+            build_faiss_index(get_all_users())
+
+
+def _rebuild_index_from_db():
+    with STATE_LOCK:
+        build_faiss_index(get_all_users())
+
+
+def take_snapshot():
+    """Return a consistent (faiss_index, users_cache) pair under the lock."""
+    with STATE_LOCK:
+        return faiss_index, USERS_CACHE
 
 
 def read_image_from_request(file_storage):
@@ -200,9 +227,7 @@ def register():
     success = save_user(name, encoding)
 
     if success:
-        global USERS_CACHE
-        USERS_CACHE = get_all_users() 
-        build_faiss_index(USERS_CACHE)  
+        _rebuild_index_from_db()
         return jsonify({"message": f"User {name} registered successfully!"}), 200
     else:
         return jsonify({"error": "Database error"}), 500
@@ -254,30 +279,28 @@ def attendance():
 
     unknown_encoding = unknown_encodings[0]
 
-    # 3. Use FAISS to find faster instead of looping through all users
-    global faiss_index, USERS_CACHE
-
-    # Automatically take data from DB and load in FAISS if the memory is empty
-    if faiss_index.ntotal == 0:
-        USERS_CACHE = get_all_users()
-        build_faiss_index(USERS_CACHE)
+    # 3. Use FAISS to find faster instead of looping through all users.
+    # Load from DB on the first request, then read one consistent snapshot so
+    # the index and the user list always match.
+    ensure_index_loaded()
+    index, users = take_snapshot()
 
     detected_user = None
     distance = None
 
-    if faiss_index.ntotal > 0:
+    if index.ntotal > 0:
         query_vector = np.array([unknown_encoding]).astype('float32')
 
         # Find a close match (k=1)
         k = 1
-        distances, indices = faiss_index.search(query_vector, k)
+        distances, indices = index.search(query_vector, k)
 
         # Extract the L2 distance (squared) and the index of the matched user
         distance = float(distances[0][0])
         matched_idx = int(indices[0][0])
 
         if distance <= MATCH_THRESHOLD and matched_idx != -1:
-            detected_user = USERS_CACHE[matched_idx]
+            detected_user = users[matched_idx]
 
     match_info = {
         "faces": len(locations),
@@ -306,15 +329,18 @@ def attendance():
     # 4. Handle Result
     if detected_user:
         user_id = detected_user['id']
-        current_time = time.time()
-
-        if user_id not in LAST_ATTENDANCE or (current_time - LAST_ATTENDANCE[user_id] > COOLDOWN_TIME):
-            if not mark_attendance_in_db(user_id):
-                return jsonify({"status": "error", "message": "Could not save attendance"}), 500
-            LAST_ATTENDANCE[user_id] = current_time
-            print(f">>> Saved attendance to DB for User ID: {user_id}")
-        else:
-            print(f">>> Skipped DB write. User {user_id} is in cooldown.")
+        # Check the cooldown and write the attendance under the same lock, so
+        # two simultaneous requests for the same user log only once.
+        with STATE_LOCK:
+            current_time = time.time()
+            last = LAST_ATTENDANCE.get(user_id)
+            if last is None or (current_time - last > COOLDOWN_TIME):
+                if not mark_attendance_in_db(user_id):
+                    return jsonify({"status": "error", "message": "Could not save attendance"}), 500
+                LAST_ATTENDANCE[user_id] = current_time
+                print(f">>> Saved attendance to DB for User ID: {user_id}")
+            else:
+                print(f">>> Skipped DB write. User {user_id} is in cooldown.")
 
         return jsonify({
             "status": "success",
