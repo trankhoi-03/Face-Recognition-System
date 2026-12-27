@@ -86,6 +86,10 @@ Why two commands?
 Database:
 1. Create a database and apply `backend/schema.sql` (see the file for the exact table definitions).
 2. Copy `backend/.env.example` to `backend/.env` and fill in `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`.
+   Also set `ADMIN_KEY` (required by `/register`; if unset, registration is
+   disabled and returns 503), and optionally `CORS_ORIGIN` (comma-separated
+   allowed browser origins; unset means no CORS headers), `FLASK_DEBUG`
+   (off by default) and `MAX_UPLOAD_MB` (default 5).
 
 Face detector model (YuNet):
 The backend detects faces with OpenCV YuNet (`cv2.FaceDetectorYN`), which needs
@@ -126,11 +130,16 @@ posts to `http://127.0.0.1:5000`.
 Multipart form data:
 - `name`: user's full name
 - `image`: JPEG/PNG image containing one face
+- `admin_key`: value of `ADMIN_KEY` from `backend/.env`, typed by the admin in
+  the Register form (never bundled into the frontend)
 
 Responses:
 - `200 {"message": "User <name> registered successfully!"}`
 - `400 {"error": "Missing image or name" | "Invalid image format" | "No face detected! Please upload a clear photo." | "Multiple faces detected! Please make sure only one person is in the frame."}`
+- `401 {"error": "Invalid admin key"}`
+- `413 {"error": "Image too large"}`
 - `500 {"error": "Database error" | "Face detector model not available"}`
+- `503 {"error": "Registration is disabled: ADMIN_KEY is not set"}`
 
 ### `POST /mark_attendance`
 
@@ -155,16 +164,39 @@ Notes:
   `>>> Attendance: faces=<n> box=<w>x<h> ratio=<box area / frame area> distance=<squared L2 or n/a> threshold=0.36 matched_user_id=<id or None> result=<success|unknown|no_users|no_face|no_encoding>`.
   `faces` is the number of YuNet detections in the frame; `box` is the chosen
   (largest) box in the received image.
+- Face encodings are stored as raw float64 bytes (128 floats = 1024 bytes),
+  not pickles. Existing databases that still hold pickled encodings can be
+  migrated from `backend/`:
+  ```powershell
+  .\venv\Scripts\python.exe scripts\migrate_encodings_to_raw.py            # dry run (default)
+  .\venv\Scripts\python.exe scripts\migrate_encodings_to_raw.py --apply    # write changes
+  ```
+  The script is idempotent: already-converted rows are skipped, and rows it
+  cannot decode are reported and left untouched.
 - Debug frames (off by default): set `ATTENDANCE_DEBUG_SAVE=1` in `backend/.env`
   and restart the backend. Each attendance frame is saved as JPEG into
   `backend/results/attendance_debug/` (gitignored) with all detected boxes
   drawn (chosen box green, others orange) and a text line with the log values.
   Leave the flag unset in normal use; the folder then stays empty.
 
+## Automated tests
+
+```powershell
+cd backend
+.\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\venv\Scripts\python.exe -m pytest
+```
+
+`backend/pytest.ini` sets `testpaths = tests`, so pytest only collects
+`backend/tests/` and never the manual `test_*.py` scripts at the backend root.
+The tests mock the database and the image pipeline; they do not touch MySQL or
+real images.
+
 ## Manual test scripts
 
 `backend/test_db.py`, `backend/test_api.py`, and `backend/test_core.py` are
-manual scripts, not automated tests.
+manual scripts, not automated tests. `test_api.py` reads `ADMIN_KEY` from
+`backend/.env` and sends it as `admin_key`.
 
 Warning: `test_db.py` inserts a user into the real `users` table, and
 `test_api.py` registers a user and marks attendance in the real database. Only
@@ -309,12 +341,12 @@ enrollment.
 
 ## Limitations
 
-- The `/register` endpoint is currently unauthenticated.
-- CORS is open to all origins.
-- Flask debug mode is enabled in `app.py`.
-- Face encodings are stored as pickled NumPy arrays.
+- The admin key is a shared static secret with no rotation or per-admin
+  accounts; it is sent in the request body, so it relies on HTTPS in production.
+- There is no rate limiting or lockout on `/register`.
 - The FAISS index and user cache live in process memory and are rebuilt from
-  the database on demand.
+  the database on demand. They are consistent within one process (guarded by a
+  lock), but not shared across multiple worker processes.
 - Recognition threshold and cooldown are hard-coded constants.
 - No anti-spoofing: printed photos or phone screens can be presented to the
   camera. The evaluation above does not test spoofing at all.
