@@ -1,4 +1,8 @@
+import os
 import requests
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # URL of your Flask Server
 BASE_URL = "http://127.0.0.1:5000"
@@ -7,7 +11,7 @@ def test_register():
     print("\n--- Testing Registration ---")
     # Change this path to a real image
     files = {'image': open('../test_images/me.jpg', 'rb')}
-    data = {'name': 'Test User'}
+    data = {'name': 'Test User', 'admin_key': os.getenv('ADMIN_KEY', '')}
     
     try:
         response = requests.post(f"{BASE_URL}/register", files=files, data=data)
