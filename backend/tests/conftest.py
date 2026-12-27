@@ -1,0 +1,65 @@
+import importlib
+import io
+import os
+import sys
+
+import numpy as np
+import pytest
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+
+def reload_app(monkeypatch, **env):
+    """Reload backend/app.py with the given environment variables.
+
+    Every test gets a fresh module so module-level config and in-memory state
+    (FAISS index, user cache, cooldown timestamps) start clean.
+    """
+    defaults = {
+        "ADMIN_KEY": "test-admin-key",
+        "CORS_ORIGIN": "http://localhost:5173",
+        "FLASK_DEBUG": "0",
+        "MAX_UPLOAD_MB": "5",
+    }
+    defaults.update(env)
+    for key, value in defaults.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+
+    import app as app_mod
+    return importlib.reload(app_mod)
+
+
+@pytest.fixture
+def app_module(monkeypatch):
+    return reload_app(monkeypatch)
+
+
+@pytest.fixture
+def fake_image_pipeline(monkeypatch):
+    """Patch image decoding, detection and encoding so no real image is needed."""
+
+    def apply(app_mod, encoding=None, locations=None):
+        if encoding is None:
+            encoding = np.full(128, 0.1, dtype=np.float64)
+        if locations is None:
+            locations = [(10, 50, 50, 10)]
+        monkeypatch.setattr(
+            app_mod, "read_image_from_request",
+            lambda file_storage: np.zeros((100, 100, 3), dtype=np.uint8))
+        monkeypatch.setattr(app_mod, "detect_faces", lambda img: locations)
+        monkeypatch.setattr(app_mod, "encode_faces",
+                            lambda rgb, locs: [encoding.copy()])
+        return encoding
+
+    return apply
+
+
+def image_upload(data=None):
+    data = dict(data or {})
+    data["image"] = (io.BytesIO(b"fake-jpeg-bytes"), "frame.jpg")
+    return data

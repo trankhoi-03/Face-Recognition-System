@@ -4,11 +4,14 @@ import cv2
 import numpy as np
 import os
 import time
+import hmac
 import faiss
+from dotenv import load_dotenv
 
 from database import save_user, get_all_users, mark_attendance_in_db
 from core import detect_faces, box_area, encode_faces
 
+load_dotenv()
 
 USERS_CACHE = []
 LAST_ATTENDANCE = {}
@@ -104,8 +107,30 @@ def save_debug_frame(bgr_img, locations, chosen_location, match_info, result):
         return None
 
 
+def _admin_key_ok(provided):
+    """Check the admin key against ADMIN_KEY from .env.
+
+    Returns None when ADMIN_KEY is not configured (caller must fail closed),
+    True when the provided key matches, False otherwise.
+    """
+    expected = os.getenv("ADMIN_KEY", "").strip()
+    if not expected:
+        return None
+    if not provided:
+        return False
+    return hmac.compare_digest(provided.encode("utf-8"),
+                               expected.encode("utf-8"))
+
+
 @app.route('/register', methods=['POST'])
 def register():
+    # 0. Require the admin key (typed by the admin in the Register form)
+    key_ok = _admin_key_ok(request.form.get('admin_key', ''))
+    if key_ok is None:
+        return jsonify({"error": "Registration is disabled: ADMIN_KEY is not set"}), 503
+    if not key_ok:
+        return jsonify({"error": "Invalid admin key"}), 401
+
     # 1. Check if data exists
     if 'image' not in request.files or 'name' not in request.form:
         return jsonify({"error": "Missing image or name"}), 400

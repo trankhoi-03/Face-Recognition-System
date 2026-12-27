@@ -5,11 +5,16 @@ import Webcam from 'react-webcam';
 const Register = () => {
   const webcamRef = useRef(null);
   const [name, setName] = useState('');
+  const [adminKey, setAdminKey] = useState('');
   const [message, setMessage] = useState('');
 
   const registerUser = async () => {
     if (!name) {
       setMessage("Please enter a name first!");
+      return;
+    }
+    if (!adminKey) {
+      setMessage("Please enter the admin key.");
       return;
     }
 
@@ -22,6 +27,7 @@ const Register = () => {
     // 3. Prepare Form Data
     const formData = new FormData();
     formData.append('name', name);
+    formData.append('admin_key', adminKey);
     formData.append('image', blob, 'register.jpg');
 
     try {
@@ -47,11 +53,19 @@ const Register = () => {
             height={240}
         />
       </div>
-      <input 
-        type="text" 
-        placeholder="Enter Full Name" 
+      <input
+        type="text"
+        placeholder="Enter Full Name"
         value={name}
         onChange={(e) => setName(e.target.value)}
+        style={styles.input}
+      />
+      <input
+        type="password"
+        placeholder="Admin key"
+        autoComplete="off"
+        value={adminKey}
+        onChange={(e) => setAdminKey(e.target.value)}
         style={styles.input}
       />
       <button onClick={registerUser} style={styles.button}>Register</button>
