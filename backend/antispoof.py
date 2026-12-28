@@ -28,7 +28,7 @@ MODELS = [
     ("4_0_0_80x80_MiniFASNetV1SE.onnx", 4.0),
 ]
 
-BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(BACKEND_DIR, "models", "antispoof")
 
 
