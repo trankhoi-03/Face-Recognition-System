@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 from database import save_user, get_all_users, mark_attendance_in_db
 from core import detect_faces, box_area, encode_faces
+from antispoof import AntiSpoofModel
 
 load_dotenv()
 
@@ -22,6 +23,10 @@ LAST_ATTENDANCE = {}
 STATE_LOCK = threading.Lock()
 COOLDOWN_TIME = 60
 MATCH_THRESHOLD = 0.36
+LIVENESS_THRESHOLD_DEFAULT = 0.918449
+
+_antispoof_model = None
+_antispoof_model_lock = threading.Lock()
 
 # Off by default. Set ATTENDANCE_DEBUG_SAVE=1 in backend/.env to save each
 # /mark_attendance frame with detected boxes into a gitignored folder.
@@ -56,6 +61,38 @@ def _max_upload_bytes():
 
 def _cors_origins():
     return [o.strip() for o in os.getenv("CORS_ORIGIN", "").split(",") if o.strip()]
+
+
+def _liveness_threshold():
+    raw = os.getenv("LIVENESS_THRESHOLD", "").strip()
+    try:
+        value = float(raw) if raw else LIVENESS_THRESHOLD_DEFAULT
+    except ValueError:
+        return LIVENESS_THRESHOLD_DEFAULT
+    if not 0.0 <= value <= 1.0:
+        return LIVENESS_THRESHOLD_DEFAULT
+    return value
+
+
+LIVENESS_THRESHOLD = _liveness_threshold()
+
+
+def get_antispoof_model():
+    """Return the shared anti-spoofing model, or None if it cannot be loaded.
+
+    Callers must fail closed when this returns None: no attendance may be
+    logged without a liveness check.
+    """
+    global _antispoof_model
+    if _antispoof_model is None:
+        with _antispoof_model_lock:
+            if _antispoof_model is None:
+                try:
+                    _antispoof_model = AntiSpoofModel()
+                except Exception as e:
+                    print(f"Anti-spoofing model unavailable: {e}")
+                    return None
+    return _antispoof_model
 
 
 app = Flask(__name__)
@@ -139,6 +176,7 @@ def save_debug_frame(bgr_img, locations, chosen_location, match_info, result):
         if match_info is not None:
             text = (f"faces={match_info['faces']} box={match_info['box']} "
                     f"dist={match_info['distance']} "
+                    f"score={match_info.get('real_score', 'n/a')} "
                     f"user={match_info['matched_user_id']} "
                     f"{result}")
             cv2.putText(canvas, text, (5, 18), cv2.FONT_HERSHEY_SIMPLEX,
@@ -255,8 +293,9 @@ def attendance():
 
     if len(locations) == 0:
         print(f">>> Attendance: faces=0 box=n/a ratio=n/a distance=n/a "
-              f"threshold={MATCH_THRESHOLD:.2f} matched_user_id=None "
-              f"result=no_face")
+              f"threshold={MATCH_THRESHOLD:.2f} real_score=n/a "
+              f"liveness_threshold={LIVENESS_THRESHOLD:.6f} "
+              f"matched_user_id=None result=no_face")
         if DEBUG_SAVE_ENABLED:
             save_debug_frame(unknown_img_bgr, [], None, None, "no_face")
         return jsonify({"status": "no_face", "message": "No face detected"}), 200
@@ -267,11 +306,23 @@ def attendance():
     box_w, box_h = right - left, bottom - top
     box_ratio = box_area(largest_location) / float(img_w * img_h)
 
+    # Liveness check on the same received frame and face box. If the model is
+    # missing, fail closed: no attendance may be logged without this check.
+    antispoof_model = get_antispoof_model()
+    if antispoof_model is None:
+        return jsonify({"status": "error",
+                        "message": "Anti-spoofing model not available"}), 500
+    liveness = antispoof_model.predict(unknown_img_bgr, largest_location)
+    real_score = float(liveness["real_score"])
+    liveness_ok = real_score >= LIVENESS_THRESHOLD
+
     unknown_img_rgb = cv2.cvtColor(unknown_img_bgr, cv2.COLOR_BGR2RGB)
     unknown_encodings = encode_faces(unknown_img_rgb, [largest_location])
     if len(unknown_encodings) == 0:
         print(f">>> Attendance: faces={len(locations)} box={box_w}x{box_h} "
-              f"ratio={box_ratio:.2f} -> no_encoding (no_face)")
+              f"ratio={box_ratio:.2f} real_score={real_score:.4f} "
+              f"liveness_threshold={LIVENESS_THRESHOLD:.6f} "
+              f"-> no_encoding (no_face)")
         if DEBUG_SAVE_ENABLED:
             save_debug_frame(unknown_img_bgr, locations, largest_location,
                              None, "no_encoding")
@@ -308,9 +359,13 @@ def attendance():
         "box_ratio": f"{box_ratio:.2f}",
         "distance": "n/a" if distance is None else f"{distance:.4f}",
         "threshold": f"{MATCH_THRESHOLD:.2f}",
+        "real_score": f"{real_score:.4f}",
+        "liveness_threshold": f"{LIVENESS_THRESHOLD:.6f}",
         "matched_user_id": detected_user["id"] if detected_user else None,
     }
-    if detected_user:
+    if not liveness_ok:
+        match_info["result"] = "spoof"
+    elif detected_user:
         match_info["result"] = "success"
     elif distance is None:
         match_info["result"] = "no_users"
@@ -324,9 +379,17 @@ def attendance():
 
     print(">>> Attendance: faces={faces} box={box} ratio={box_ratio} "
           "distance={distance} threshold={threshold} "
+          "real_score={real_score} "
+          "liveness_threshold={liveness_threshold} "
           "matched_user_id={matched_user_id} result={result}".format(**match_info))
 
     # 4. Handle Result
+    if not liveness_ok:
+        return jsonify({
+            "status": "spoof",
+            "message": "Spoof detected",
+            "real_score": round(real_score, 4)
+        }), 200
     if detected_user:
         user_id = detected_user['id']
         # Check the cooldown and write the attendance under the same lock, so
@@ -345,10 +408,12 @@ def attendance():
         return jsonify({
             "status": "success",
             "user": detected_user['name'],
-            "user_id": user_id
+            "user_id": user_id,
+            "real_score": round(real_score, 4)
         }), 200
     else:
-        return jsonify({"status": "unknown", "message": "Face not recognized"}), 200
+        return jsonify({"status": "unknown", "message": "Face not recognized",
+                        "real_score": round(real_score, 4)}), 200
 
 if __name__ == '__main__':
     app.run(debug=is_debug_enabled(), port=5000)

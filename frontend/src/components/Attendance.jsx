@@ -34,6 +34,9 @@ const Attendance = () => {
             } else if (resultStatus === "unknown") {
                 setStatus("Unknown Face");
                 setBgColor("#f8d7da"); // Red for unknown
+            } else if (resultStatus === "spoof") {
+                setStatus("Spoof detected");
+                setBgColor("#f8d7da"); // Red for spoof
             } else {
                 setStatus("Unexpected response");
                 setBgColor("#f8d7da");
