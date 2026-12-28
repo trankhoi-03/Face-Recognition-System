@@ -18,8 +18,15 @@ captures webcam frames and shows registration and attendance status.
 - Session recognition: the stored encoding matches 43/70 (61.4%) webcam frames
   of the single enrolled person in session 2 at threshold 0.36
   (`datasets/session2`, 70 frames).
-- Anti-spoofing is not implemented: a printed photo or phone screen can be
-  presented to the camera.
+- Anti-spoofing (liveness): two Silent-Face-Anti-Spoofing ONNX models
+  (MiniFASNetV2 + MiniFASNetV1SE, Apache-2.0) run on the same frame and face
+  box in `/mark_attendance`. At threshold 0.918449 (selected on calibration),
+  on the untouched test split (30 real frames, 90 attack frames: print, phone
+  photo, phone video): real frames accepted 30/30 (6/6 attempts), attack
+  frames accepted 0/90 (0/18 attempts). Without the liveness check (face match
+  only), 87/90 attack frames (18/18 attempts) were accepted. One person, one
+  webcam: see [Anti-spoofing](#anti-spoofing-liveness) and
+  [Limitations](#limitations).
 
 See [Evaluation](#evaluation) for datasets, sample sizes, thresholds and the
 scripts to rerun.
@@ -41,17 +48,21 @@ scripts to rerun.
                              | YuNet detect   |                   | in-memory index  |   | users        |
                              | dlib encoding  |                   | of user encodings|   | attendance_  |
                              +----------------+                   +------------------+   | logs         |
-                                                                                       +--------------+
+                             | antispoof      |                                      |   +--------------+
+                             | 2 ONNX models  |
+                             | real_score     |
+                             +----------------+
 ```
 
 Flow:
 - `POST /register`: decode image -> detect face (YuNet) -> compute 128-d encoding (dlib) -> insert into `users` -> reload user cache and rebuild the FAISS index.
-- `POST /mark_attendance`: decode image -> detect face (YuNet) -> compute 128-d encoding (dlib) -> nearest neighbour in FAISS -> if squared L2 distance <= threshold, log attendance (with a per-user cooldown).
+- `POST /mark_attendance`: decode image -> detect face (YuNet) -> pick largest box -> liveness score on that box (`antispoof`, same received frame) -> compute 128-d encoding (dlib) -> nearest neighbour in FAISS. Attendance is logged only if the liveness check (`real_score >= LIVENESS_THRESHOLD`) AND the face match (squared L2 distance <= threshold) both pass, with a per-user cooldown. If the liveness model is missing, the endpoint fails closed (HTTP 500, nothing logged).
 
 ## Repository layout
 
 ```
 backend/    Flask app, face logic, database helpers, requirements
+backend/antispoof.py   shared liveness logic (crop, preprocessing, ONNX scoring)
 frontend/   React + Vite UI (Attendance kiosk, Register form)
 docs/       Screenshots and other documentation assets
 ```
@@ -89,7 +100,9 @@ Database:
    Also set `ADMIN_KEY` (required by `/register`; if unset, registration is
    disabled and returns 503), and optionally `CORS_ORIGIN` (comma-separated
    allowed browser origins; unset means no CORS headers), `FLASK_DEBUG`
-   (off by default) and `MAX_UPLOAD_MB` (default 5).
+   (off by default), `MAX_UPLOAD_MB` (default 5) and `LIVENESS_THRESHOLD`
+   (default 0.918449, the threshold selected on the calibration split; see
+   [Anti-spoofing](#anti-spoofing-liveness)).
 
 Face detector model (YuNet):
 The backend detects faces with OpenCV YuNet (`cv2.FaceDetectorYN`), which needs
@@ -103,6 +116,33 @@ This downloads `face_detection_yunet_2023mar.onnx` (Apache-2.0, from OpenCV Zoo)
 to `backend/models/face_detection_yunet_2023mar.onnx`. Without this file,
 `/register` and `/mark_attendance` return an error saying the face detector
 model is not available.
+
+Anti-spoofing models (liveness):
+`/mark_attendance` runs two ONNX models from
+[Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing)
+(Apache-2.0; ONNX conversion by
+[QingHeYang/Silent-Face-Anti-Spoofing-onnx](https://github.com/QingHeYang/Silent-Face-Anti-Spoofing-onnx)).
+The files are not committed to git. From `backend/`:
+
+```powershell
+.\venv\Scripts\python.exe scripts\download_antispoof_model.py
+```
+
+This downloads two files to `backend/models/antispoof/`, pinned to exact source
+commits and verified on download against the pinned size, GitHub git-blob SHA-1
+and SHA-256:
+
+| File | Source repo / commit | Size (bytes) | SHA-256 |
+|---|---|---|---|
+| `2.7_80x80_MiniFASNetV2.onnx` | `QingHeYang/Silent-Face-Anti-Spoofing-onnx` @ `584d4421d7ac42c59e640796f46e886b0095367a` | 1744126 | `0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8` |
+| `4_0_0_80x80_MiniFASNetV1SE.onnx` | `QingHeYang/Silent-Face-Anti-Spoofing-onnx` @ `584d4421d7ac42c59e640796f46e886b0095367a` | 1743294 | `a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e` |
+
+If either file is missing or fails to load, `/mark_attendance` fails closed:
+it returns HTTP 500 `{"status": "error", "message": "Anti-spoofing model not available"}`
+and logs no attendance. `--with-pytorch` additionally downloads the original
+PyTorch weights/source (pinned to `minivision-ai/Silent-Face-Anti-Spoofing` @
+`b6d5f04ad78778917853b25c778acef6d5626d15`) for the ONNX parity check; it is
+not needed to run the app.
 
 Run the backend:
 
@@ -147,23 +187,37 @@ Multipart form data:
 - `image`: webcam snapshot (JPEG)
 
 Responses:
-- `200 {"status": "success", "user": "<name>", "user_id": <id>}`
+- `200 {"status": "success", "user": "<name>", "user_id": <id>, "real_score": <0..1>}`
+- `200 {"status": "spoof", "message": "Spoof detected", "real_score": <0..1>}`
 - `200 {"status": "no_face", "message": "No face detected"}`
-- `200 {"status": "unknown", "message": "Face not recognized"}`
+- `200 {"status": "unknown", "message": "Face not recognized", "real_score": <0..1>}`
 - `400 {"error": "No image uploaded" | "Could not process image"}`
-- `500 {"status": "error", "message": "Could not save attendance" | "Face detector model not available"}`
+- `500 {"status": "error", "message": "Could not save attendance" | "Face detector model not available" | "Anti-spoofing model not available"}`
+- `413 {"error": "Image too large"}`
 
 Notes:
+- Attendance is logged only when both the liveness check and the face match
+  pass: `real_score >= LIVENESS_THRESHOLD` (default 0.918449, read from
+  `backend/.env`) AND the squared L2 distance to the matched user is
+  <= `MATCH_THRESHOLD` (0.36). Liveness is evaluated on the same received frame
+  and the same (largest) face box as face matching.
+- `spoof` is returned whenever a face is detected but `real_score` is below
+  the liveness threshold, even if the face would not match any enrolled user.
+  `unknown` means liveness passed but the face did not match.
+- If the anti-spoofing model cannot be loaded, the endpoint fails closed
+  (HTTP 500, nothing is logged to attendance).
 - Attendance is logged at most once per user per cooldown window (60 seconds).
 - A successful recognition response is returned even when the user is still in
   cooldown (the insert is skipped, not reported as an error).
 - Face detection uses OpenCV YuNet in `core.detect_faces`, shared by both
   endpoints. Registration requires exactly one face; attendance uses the
-  largest detected face if several people are in frame.
+  largest detected face if several people are in frame. `/register` does not
+  run the liveness check.
 - Every `/mark_attendance` call logs one line to the server console:
-  `>>> Attendance: faces=<n> box=<w>x<h> ratio=<box area / frame area> distance=<squared L2 or n/a> threshold=0.36 matched_user_id=<id or None> result=<success|unknown|no_users|no_face|no_encoding>`.
+  `>>> Attendance: faces=<n> box=<w>x<h> ratio=<box area / frame area> distance=<squared L2 or n/a> threshold=0.36 real_score=<0..1 or n/a> liveness_threshold=<threshold> matched_user_id=<id or None> result=<success|spoof|unknown|no_users|no_face|no_encoding>`.
   `faces` is the number of YuNet detections in the frame; `box` is the chosen
-  (largest) box in the received image.
+  (largest) box in the received image; `real_score` is the mean class-1
+  softmax probability of the two anti-spoofing models.
 - Face encodings are stored as raw float64 bytes (128 floats = 1024 bytes),
   not pickles. Existing databases that still hold pickled encodings can be
   migrated from `backend/`:
@@ -189,8 +243,8 @@ cd backend
 
 `backend/pytest.ini` sets `testpaths = tests`, so pytest only collects
 `backend/tests/` and never the manual `test_*.py` scripts at the backend root.
-The tests mock the database and the image pipeline; they do not touch MySQL or
-real images.
+The tests mock the database, the image pipeline and the anti-spoofing model;
+they do not touch MySQL, real images or the ONNX model files.
 
 ## Manual test scripts
 
@@ -339,6 +393,59 @@ number of enrolled users. The 3.0% row is the closest measured estimate for
 this account, but it comes from a single enrolled person and a single
 enrollment.
 
+### Anti-spoofing (liveness)
+
+- Model: two ONNX models from Silent-Face-Anti-Spoofing (MiniFASNetV2 at
+  scale 2.7 and MiniFASNetV1SE at scale 4.0, Apache-2.0), run on the same
+  largest face box as face matching. `real_score` is the mean class-1 (real)
+  softmax probability of the two models.
+- Code: shared logic in `backend/antispoof.py`; `/mark_attendance` uses it
+  directly. Evaluation: `python scripts/evaluate_antispoof.py` (read-only).
+- Data: `datasets/antispoof` (local capture, gitignored), 240 frames in 48
+  attempts, all from one person (the author) and one webcam. Each attempt is a
+  ~15 s presentation sampled 5 times every 3 s (like the kiosk polling
+  `/mark_attendance` every 3 s). Frames are the 480px JPEG q=92 the frontend
+  sends, evaluated through the app pipeline (YuNet -> largest face -> dlib
+  encoding -> face match at 0.36). Split:
+
+  | Split | Real | Print | Phone photo | Phone video | Total |
+  |---|---|---|---|---|---|
+  | calibration | 30 frames / 6 attempts | 30 / 6 | 30 / 6 | 30 / 6 | 120 frames / 24 attempts |
+  | test | 30 frames / 6 attempts | 30 / 6 | 30 / 6 | 30 / 6 | 120 frames / 24 attempts |
+
+- Threshold selection: on the calibration split only, among thresholds with
+  pooled liveness-only attack frame acceptance <= 5%, choose the one with the
+  lowest real-user frame rejection (raw liveness score, not combined with face
+  match). Selected threshold: **0.918449** (`LIVENESS_THRESHOLD` default).
+  Missing score (no face) counts as rejected.
+- Attempt-level rule: an attack attempt succeeds if ANY of its 5 frames is
+  accepted; a real attempt is rejected only if ALL 5 frames are rejected.
+- Parity: `python scripts/check_antispoof_parity.py` compares the ONNX models
+  with the original PyTorch weights on 31 crops per model (faces from
+  `datasets/detection_eval` plus synthetic inputs): max logit difference
+  7.4e-6 (MiniFASNetV2) and 8.9e-6 (MiniFASNetV1SE), argmax agreement 31/31
+  for both. (`results/antispoof_parity.csv`.)
+
+Test split (`results/antispoof_eval.csv`), frames accepted / attempts accepted:
+
+| Decision | Real | Print | Phone photo | Phone video | All attacks |
+|---|---|---|---|---|---|
+| Before: face match only (no liveness) | 30/30 frames, 6/6 attempts | 29/30, 6/6 | 29/30, 6/6 | 29/30, 6/6 | 87/90 frames, 18/18 attempts |
+| App: face match AND `real_score >= 0.918449` | 30/30, 6/6 | 0/30, 0/6 | 0/30, 0/6 | 0/30, 0/6 | 0/90, 0/18 |
+| Model default argmax AND face match | 30/30, 6/6 | 2/30, 2/6 | 0/30, 0/6 | 0/30, 0/6 | 2/90, 2/18 |
+
+Calibration split (used to choose the threshold, not an independent estimate):
+
+| Decision | Real | Print | Phone photo | Phone video | All attacks |
+|---|---|---|---|---|---|
+| Before: face match only | 30/30 frames, 6/6 attempts | 30/30, 6/6 | 28/30, 6/6 | 26/30, 6/6 | 84/90 frames, 18/18 attempts |
+| Face match AND `real_score >= 0.918449` | 30/30, 6/6 | 0/30, 0/6 | 0/30, 0/6 | 0/30, 0/6 | 0/90, 0/18 |
+| Model default argmax AND face match | 30/30, 6/6 | 7/30, 4/6 | 0/30, 0/6 | 0/30, 0/6 | 7/90, 4/18 |
+
+The model's default argmax decision accepts some printed-photo frames
+(2/30 on test, 7/30 on calibration), which is why the threshold rule above
+was used instead.
+
 ## Limitations
 
 - The admin key is a shared static secret with no rotation or per-admin
@@ -348,8 +455,20 @@ enrollment.
   the database on demand. They are consistent within one process (guarded by a
   lock), but not shared across multiple worker processes.
 - Recognition threshold and cooldown are hard-coded constants.
-- No anti-spoofing: printed photos or phone screens can be presented to the
-  camera. The evaluation above does not test spoofing at all.
+- Anti-spoofing limitations: the liveness model is a 2D image classifier
+  (print / real / screen), not depth or motion detection. The evaluation uses
+  only one person (the author), one webcam and one room, with 6 attempts
+  (30 frames) per condition per split; print, phone photo and phone video
+  attacks were captured by the author under normal indoor lighting. It has not
+  been tested on other people, cameras, lighting, glasses/masks, high-quality
+  screens, angled or moving phones, replay video, or 3D masks. A real user
+  holding a photo or screen in front of their own face is not covered by the
+  captured data. The threshold was selected on 30 real frames from the same
+  person, so it may reject real users on unseen conditions. Model files are
+  not committed; if they are missing `/mark_attendance` returns HTTP 500 and
+  logs no attendance (fail closed).
+- The liveness check runs on the single largest face box; other faces in the
+  frame are ignored.
 - Session results come from a single person (the author), one webcam, and one
   room: session 1 (70 frames, 64 after excluding enrollment) and session 2
   (70 frames, captured in a separate session). There is no demographic, camera,
@@ -379,3 +498,4 @@ Placeholder — add captures to `docs/screenshots/`:
 - `docs/screenshots/register.png` — registration page
 - `docs/screenshots/attendance-success.png` — recognized user
 - `docs/screenshots/attendance-unknown.png` — unknown face
+- `docs/screenshots/attendance-spoof.png` — spoof detected
